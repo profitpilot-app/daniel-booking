@@ -62,6 +62,23 @@ async function sendNtfy(title, body, phoneDigits) {
 // Optional email backup through FormSubmit (address already activated on Daniel's other page)
 async function sendEmailBackup(fields, subject) {
   const to = process.env.BACKUP_EMAIL; if (!to) return 'off';
+  if (process.env.RESEND_API_KEY && process.env.RESEND_FROM) {
+    const r = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      signal: AbortSignal.timeout(8000),
+      headers: { Authorization: 'Bearer ' + process.env.RESEND_API_KEY, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        from: process.env.RESEND_FROM,
+        to: [to],
+        subject,
+        text: Object.entries(fields).filter(([, value]) => value).map(([label, value]) => label + ': ' + value).join('\n')
+      })
+    });
+    if (!r.ok) throw new Error('resend ' + r.status);
+    const receipt = await r.json();
+    if (!receipt.id) throw new Error('resend missing receipt');
+    return 'ok';
+  }
   const site = process.env.SITE_URL || 'https://daniel-booking.onrender.com';
   const r = await fetch('https://formsubmit.co/ajax/' + to, { method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json', Origin: site, Referer: site + '/' },
