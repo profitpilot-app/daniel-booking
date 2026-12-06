@@ -27,20 +27,20 @@ const clean = (s, n = 120) => String(s == null ? '' : s).replace(/[\u0000-\u001f
 async function sendSms(body) {
   if (process.env.QUO_API_KEY && process.env.QUO_FROM) {            // Quo (OpenPhone) API
     const r = await fetch('https://api.openphone.com/v1/messages', {
-      method: 'POST', headers: { Authorization: process.env.QUO_API_KEY, 'Content-Type': 'application/json' },
+      method: 'POST', signal: AbortSignal.timeout(8000), headers: { Authorization: process.env.QUO_API_KEY, 'Content-Type': 'application/json' },
       body: JSON.stringify({ content: body, from: process.env.QUO_FROM, to: [TO] }) });
     const t = await r.text(); if (!r.ok) throw new Error('quo ' + r.status + ' ' + t.slice(0, 200)); return 'quo';
   }
   if (process.env.TWILIO_SID && process.env.TWILIO_TOKEN && process.env.TWILIO_FROM) {   // Twilio
     const r = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${process.env.TWILIO_SID}/Messages.json`, {
-      method: 'POST', headers: { Authorization: 'Basic ' + Buffer.from(process.env.TWILIO_SID + ':' + process.env.TWILIO_TOKEN).toString('base64'),
+      method: 'POST', signal: AbortSignal.timeout(8000), headers: { Authorization: 'Basic ' + Buffer.from(process.env.TWILIO_SID + ':' + process.env.TWILIO_TOKEN).toString('base64'),
         'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({ To: TO, From: process.env.TWILIO_FROM, Body: body }) });
     const t = await r.text(); if (!r.ok) throw new Error('twilio ' + r.status + ' ' + t.slice(0, 200)); return 'twilio';
   }
   if (!process.env.TEXTBELT_KEY) return 'off';                       // no SMS provider configured
   const key = process.env.TEXTBELT_KEY;                              // Textbelt paid key
-  const r = await fetch('https://textbelt.com/text', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+  const r = await fetch('https://textbelt.com/text', { method: 'POST', signal: AbortSignal.timeout(8000), headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ phone: TO, message: body, key }) });
   const j = await r.json().catch(() => ({}));
   if (!j.success) throw new Error('textbelt ' + JSON.stringify(j).slice(0, 200));
@@ -102,18 +102,21 @@ async function handleLead(req, res, raw) {
   if (notes) lines.push(`Note: ${notes}`);
   const body = lines.join('\n');
 
-  console.log('[lead]', new Date().toISOString(), JSON.stringify({ ip, body }));
+  console.log('[lead]', new Date().toISOString(), type);
   const title = `${test}${type === 'drive' ? 'Test Drive request' : type === 'trade' ? 'Trade-In request' : 'Availability check'}: ${name}`;
   const [sms, mail, push] = await Promise.allSettled([sendSms(body), sendEmailBackup(
     { 'Request type': TYPES[type], Name: name, Phone: fmtPhone, Email: email, Vehicle: car, 'Stock #': stock, Time: when, Trade: trade, Notes: notes },
-    `${test}${TYPES[type]}: ${car || 'vehicle'} - ${name}`), (d.pushed === true ? Promise.resolve('skipped (browser push sent)') : sendNtfy(title, body, digits))]);
-  const st = x => x.status === 'fulfilled' ? x.value : 'FAILED: ' + x.reason.message;
+    `${test}${TYPES[type]}: ${car || 'vehicle'} - ${name}`), (process.env.NTFY_TOKEN ? sendNtfy(title, body, digits) : Promise.resolve('off'))]);
+  const st = x => x.status === 'fulfilled' ? x.value : 'failed';
+  for (const [channel, result] of Object.entries({ sms, email: mail, ntfy: push })) {
+    if (result.status === 'rejected') console.error('[delivery failure]', channel, result.reason.message.split(' ').slice(0, 2).join(' '));
+  }
   lastDelivery = { at: new Date().toISOString(), sms: st(sms), email: st(mail), ntfy: st(push) };
   console.log('[delivery]', JSON.stringify(lastDelivery));
   const ok = x => x.status === 'fulfilled' && x.value !== 'off';
   const emailed = ok(mail);
   const notified = ok(sms) || (push.status === 'fulfilled' && push.value === 'ok');
-  if (!notified && !emailed && d.pushed !== true) return json(res, 502, { ok: false, error: 'send failed', emailed: false, notified: false });
+  if (!ok(sms) && !emailed) return json(res, 502, { ok: false, error: 'send failed', emailed: false, notified: false });
   json(res, 200, { ok: true, emailed, notified });
 }
 
